@@ -16,6 +16,7 @@ struct Datum
     int jahr;
 };
 
+// Abstrakter Datentyp (ADT)
 struct Buchung
 {
     enum Raum raum;
@@ -103,4 +104,4 @@ int main()
         printf("Nächster Raum hat internen Code: %d\n", r);
     }
     
-}
+ }
