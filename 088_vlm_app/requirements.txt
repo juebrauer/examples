@@ -1,0 +1,9 @@
+PySide6>=6.8,<7
+opencv-python-headless>=4.10,<5
+numpy>=1.26
+pillow>=10
+transformers==5.23.0
+torch>=2.6
+torchvision
+accelerate>=1.0
+huggingface_hub
