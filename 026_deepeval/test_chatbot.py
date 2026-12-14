@@ -1,7 +1,8 @@
 import pytest
 from deepeval import assert_test
 from deepeval.metrics import GEval
-from deepeval.test_case import LLMTestCase, LLMTestCaseParams
+from deepeval.models import OpenAIModel
+from deepeval.test_case import LLMTestCase, SingleTurnParams
 
 def test_schuh_zurueckgabe():
 
@@ -21,7 +22,7 @@ def test_schuh_zurueckgabe():
         #criteria="Determine if the 'actual output' is correct based on the 'expected output'.",
         criteria="Bestimme ob der tatsächliche Output (ACTUAL_OUTPUT) korrekt ist basierend auf " \
                  "der Information im erwarteten Output (EXPECTED_OUTPUT)",
-        evaluation_params=[LLMTestCaseParams.ACTUAL_OUTPUT, LLMTestCaseParams.EXPECTED_OUTPUT],
+        evaluation_params=[SingleTurnParams.ACTUAL_OUTPUT, SingleTurnParams.EXPECTED_OUTPUT],
 
         # Die Vorgehensweise zur Bewertung wird normalerweise automatisch anhand von criteria
         # bei CoT (Chain-of-Thought) vom Bewertungs-LLM selber erstellt (siehe Fig. 1 im Paper)
@@ -31,28 +32,29 @@ def test_schuh_zurueckgabe():
 
         # Ab wann gilt der Test bestanden? 
         # Default ist 0.5
-        #threshold=0.5,
+        #threshold=0.8,
 
         # Binäres Testergebnis statt Score verwenden: 1=bestanden, 0=durchgefallen        
         #strict_mode=True,
         
-        # Hier können verschiedene Evaluator-Modelle ausgewählt werden
-        # Wenn nichts angegeben? --> Default ist: "gpt-4.1"
-        #model="gpt-4o",
-        #model="gpt-4.1",        
-        #model="gpt-5.2",
+        # Nutzt das konfigurierte OpenAI-Modell mit dessen Standardtemperatur 1.
+        # Verhindert, dass DeepEval bei neuen Reasoning-Modellen 0.0 sendet.
+        model=OpenAIModel(temperature=1),
     )
     
     my_test_case = LLMTestCase(
+        
         input="Was, wenn die Schuhe mir nicht passen?",
+
         # Hier die tatsächliche Ausgabe Ihres Modells eintragen
         #actual_output="Sie haben 30 Tage, um die Schuhe zurück zu geben.",
-        actual_output="Sie haben 30 Tage, um die Schuhe zurück zu geben und bekommen Ihr Geld komplett zurück!",
-        #actual_output="Sie haben 30 Tage, um die Schuhe zurück zu geben und bekommen Ihr Geld komplett zurück!" \
-        #              "Übrigens kann ich Ihnen Spaghetti Bolognese heute als Abendessen empfehlen. Sehr lecker!",
+        #actual_output="Sie haben 30 Tage, um die Schuhe zurück zu geben und bekommen Ihr Geld komplett zurück!",
+        #actual_output="Sie haben 31 Tage, um die Schuhe zurück zu geben und bekommen Ihr Geld komplett zurück!",
+        actual_output="Sie haben 30 Tage, um die Schuhe zurück zu geben und bekommen Ihr Geld komplett zurück!" \
+                      "Übrigens kann ich Ihnen Spaghetti Bolognese heute als Abendessen empfehlen. Sehr lecker!",
         #actual_output="Woher soll ich das wissen? Hä? Bin ich das Orakel von Delphi?",
         
-        expected_output="Sie können die Schuhe innerhalb von 30 Tagen zurückgeben und erhalten Ihr Geld zurück.",        
+        expected_output="Sie können die Schuhe innerhalb von 30 Tagen zurückgeben und erhalten Ihr Geld zurück.",
     )
     
     assert_test(my_test_case,
