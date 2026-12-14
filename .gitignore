@@ -85,3 +85,6 @@
 086_time_series_forecasting/modelle/chronos-2/README.md
 
 026_deepeval/set_api_keys.ipynb
+
+090_rag_and_deepeval/**/*.png
+090_rag_and_deepeval/*.md
