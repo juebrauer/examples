@@ -15,6 +15,7 @@ GOLDENS = [
         retrieval_context=[
             "Zeitreisen in die Vergangenheit sind bis maximal ins Jahr 1142 möglich."
         ],
+        multimodal=False
     ),
     Golden(
         input="Was passiert, wenn der Tank leer ist?",
@@ -22,6 +23,7 @@ GOLDENS = [
         retrieval_context=[
             "Wenn die Tankanzeige leer ist, füllen Sie bitte wieder Uran ein!"
         ],
+        multimodal=False
     ),
 ]
 
