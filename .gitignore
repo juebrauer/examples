@@ -87,4 +87,7 @@
 026_deepeval/set_api_keys.ipynb
 
 090_rag_and_deepeval/**/*.png
-090_rag_and_deepeval/*.md
+090_rag_and_deepeval/**/*.md
+
+091_vae_mini_example/data
+091_vae_mini_example/vae_notebook_ergebnisse
