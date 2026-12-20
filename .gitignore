@@ -18,6 +18,7 @@
 !*.md
 !*.yaml
 !*.pt
+!Makefile
 
 # Ignore Jupyter notebook checkpoint folders
 *.ipynb_checkpoints
