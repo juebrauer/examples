@@ -56,7 +56,7 @@ void Fenster::paintEvent(QPaintEvent *)
     painter.setRenderHint(QPainter::Antialiasing);
 
     // Alle gespeicherten Linien bei jedem Neuzeichnen wieder darstellen.
-    for (const Linie &linie : linien) {
+    for (Linie &linie : linien) {
         painter.setPen(linie.stift);
         painter.drawLine(linie.koordinaten);
     }
