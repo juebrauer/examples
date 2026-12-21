@@ -1,5 +1,3 @@
-.PHONY: all clean
-
 all: zufallslinien
 
 zufallslinien: main.cpp Fenster.cpp Fenster.h Makefile

@@ -1,5 +1,3 @@
-.PHONY: all clean
-
 all: nordpol_lieferservice
 
 nordpol_lieferservice: main.cpp Fenster.cpp Fenster.h \

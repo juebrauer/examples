@@ -1,5 +1,3 @@
-.PHONY: all clean
-
 all: qt_klassen_beispiel
 
 qt_klassen_beispiel: main.cpp Fenster.cpp Fenster.h Makefile

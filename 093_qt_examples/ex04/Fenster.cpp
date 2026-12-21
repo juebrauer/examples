@@ -11,7 +11,7 @@ Fenster::Fenster()
     resize(640, 480);
     setMinimumSize(320, 200);
 
-    button.setGeometry(20, 20, 240, 40);
+    button.setGeometry(50, 100, 240, 150);
 
     QObject::connect(&button, &QPushButton::clicked,
                      this, &Fenster::linieHinzufuegen);

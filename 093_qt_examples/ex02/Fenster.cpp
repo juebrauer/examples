@@ -5,7 +5,7 @@
 Fenster::Fenster()
     : button("Sage was!", this)
 {
-    setWindowTitle("Mein Fenster als eigene Klasse");
+    setWindowTitle("Mein Fenster jetzt als eigene Klasse");
     resize(300, 150);
 
     button.setGeometry(80, 50, 140, 40);

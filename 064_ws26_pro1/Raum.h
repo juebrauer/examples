@@ -11,8 +11,10 @@ class Raum
         
     public:
 
+        //Raum();
+
         // Konstruktor der Klasse Raum
-        Raum(std::string n, double f);
+        Raum(std::string nummer, double flaeche);
 
         std::string get_nummer();
 

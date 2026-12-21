@@ -3,10 +3,17 @@
 #include <iostream>
 #include <string>
 
-Raum::Raum(std::string n, double f)
+/*
+Raum::Raum()
 {
-    this->nummer = n;
-    this->flaeche = f;
+
+}
+*/
+
+Raum::Raum(std::string nummer, double flaeche)
+{
+    this->nummer = nummer;
+    this->flaeche = flaeche;
 }
 
 std::string Raum::get_nummer()
