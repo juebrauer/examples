@@ -11,15 +11,19 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from export_progress import ExportProgress
 
 VIDEO_EXTENSIONS = {'.mp4', '.mov', '.mkv', '.avi', '.m4v', '.mts', '.m2ts', '.webm', '.mpg', '.mpeg', '.3gp', '.ts'}
 GERMAN = 'JANUAR FEBRUAR MÄRZ APRIL MAI JUNI JULI AUGUST SEPTEMBER OKTOBER NOVEMBER DEZEMBER'.split()
 ENGLISH = 'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'.split()
 FPS = 30
+ANIMATIONS = ('explode', 'pixel_slide', 'float_up', 'fall_down', 'fly_left', 'fly_right',
+              'shrink', 'spin', 'pixel_rain', 'pixel_curtain', 'swirl', 'split')
 
 
 class Cancelled(Exception):
@@ -34,13 +38,15 @@ class Settings:
     music: Path | None = None
     title: str = 'JAHRESRÜCKBLICK 2026'
     year: int = 2026
-    clip_seconds: float = 5.0
-    animation_seconds: float = 4.0
+    clip_seconds: float = 10.0
+    animation_seconds: float = 5.0
     width: int = 1920
     height: int = 1080
     english_months: bool = False
     font: Path | None = None
     test_generate: bool = False
+    original_volume_percent: int = 50
+    ending_seconds: float = 60.0
 
 
 def natural_key(path: Path):
@@ -97,14 +103,14 @@ def text_layout(text: str, width: int, height: int, selected: Path | None):
 
 
 class Card:
-    """Render exact glyph fragments into individually timed pixel explosions."""
+    """Twelve month-specific exits, after a pause to read the title."""
     def __init__(self, text: str, width: int, height: int, font_path: Path | None,
-                 duration: float = 0):
+                 duration: float = 0, style: str = 'explode'):
+        if style not in ANIMATIONS:
+            raise ValueError(f'Unknown animation: {style}')
         self.width, self.height, self.duration = width, height, duration
+        self.style = style
         self.background = Image.new('RGB', (width, height), '#0c182b')
-        draw = ImageDraw.Draw(self.background)
-        draw.line((width * .08, height * .84, width * .92, height * .84),
-                  fill='#55d9e8', width=max(1, height // 250))
         font, lines, line_height = text_layout(text, width, height, font_path)
         glyphs = []
         y = (height - len(lines) * line_height) / 2
@@ -123,7 +129,7 @@ class Card:
         rng = random.Random(2026)
         self.particles = []
         block = max(3, height // 135)
-        for glyph, gx, gy in glyphs:
+        for glyph, gx, gy in (glyphs if duration else []):
             pieces = []
             for py in range(0, glyph.height, block):
                 for px in range(0, glyph.width, block):
@@ -134,10 +140,16 @@ class Card:
                                        math.cos(angle) * speed, math.sin(angle) * speed))
             self.particles.append(pieces)
 
+    @staticmethod
+    def faded(tile, age):
+        tile = tile.copy()
+        tile.putalpha(tile.getchannel('A').point(lambda alpha: int(alpha * (1 - age))))
+        return tile
+
     def frame(self, t: float = 0) -> Image.Image:
         image = self.background.copy()
         for index, (glyph, x, y) in enumerate(self.glyphs):
-            # 28% reading time, staggered letters, then time for the final explosion.
+            # 28% reading time, staggered letters, final exit ends at 97%.
             start = self.duration * (.28 + .42 * index / max(1, len(self.glyphs) - 1))
             if not self.duration or t < start:
                 image.paste(glyph, (x, y), glyph)
@@ -145,21 +157,65 @@ class Card:
             age = (t - start) / max(.001, self.duration * .27)
             if age >= 1:
                 continue
+            ease = age * age * (3 - 2 * age)
+            if self.style in ('float_up', 'fall_down', 'fly_left', 'fly_right', 'shrink', 'spin'):
+                tile = self.faded(glyph, age)
+                dx = dy = 0
+                if self.style == 'float_up':
+                    dx, dy = math.sin(age * 5 + index) * self.width * .035 * age, -self.height * 1.3 * ease
+                elif self.style == 'fall_down':
+                    dy = self.height * 1.4 * age**2
+                    tile = tile.rotate((-1 if index % 2 else 1) * age * 65, expand=True)
+                elif self.style == 'fly_left':
+                    dx = -self.width * 1.3 * ease
+                elif self.style == 'fly_right':
+                    dx, dy = self.width * 1.3 * ease, -math.sin(age * math.pi) * self.height * .18
+                elif self.style == 'shrink':
+                    scale = max(.01, 1 - ease)
+                    tile = tile.resize((max(1, int(glyph.width * scale)), max(1, int(glyph.height * scale))),
+                                       Image.Resampling.BICUBIC)
+                elif self.style == 'spin':
+                    tile = tile.rotate(age * 540, expand=True, resample=Image.Resampling.BICUBIC)
+                    dx, dy = (x - self.width / 2) * ease, -self.height * .8 * ease
+                image.paste(tile, (int(x + dx + (glyph.width - tile.width) / 2),
+                                   int(y + dy + (glyph.height - tile.height) / 2)), tile)
+                continue
             for tile, px, py, vx, vy in self.particles[index]:
-                tile = tile.copy()
-                tile.putalpha(tile.getchannel('A').point(lambda alpha: int(alpha * (1 - age))))
-                image.paste(tile, (int(px + vx * age), int(py + vy * age + self.height * .25 * age**2)), tile)
+                if self.style == 'explode':
+                    dx, dy = vx * age, vy * age + self.height * .25 * age**2
+                elif self.style == 'pixel_slide':
+                    direction = -1 if (py // max(3, self.height // 135)) % 2 else 1
+                    dx, dy = direction * self.width * 1.3 * ease, 0
+                elif self.style == 'pixel_rain':
+                    dx, dy = vx * .12 * age, self.height * (1 + abs(vy) / self.width) * age**2
+                elif self.style == 'pixel_curtain':
+                    direction = -1 if (px // max(3, self.height // 135)) % 2 else 1
+                    dx, dy = 0, direction * self.height * 1.4 * ease
+                elif self.style == 'swirl':
+                    cx, cy = self.width / 2, self.height / 2
+                    angle = age * math.pi * 2
+                    rx, ry = px - cx, py - cy
+                    dx = cx + (rx * math.cos(angle) - ry * math.sin(angle)) * (1 + 2 * ease) - px
+                    dy = cy + (rx * math.sin(angle) + ry * math.cos(angle)) * (1 + 2 * ease) - py
+                else:  # split: letters break apart along their horizontal center.
+                    direction = -1 if py < y + glyph.height / 2 else 1
+                    dx, dy = direction * self.width * .6 * ease, direction * self.height * ease
+                tile = self.faded(tile, age)
+                image.paste(tile, (int(px + dx), int(py + dy)), tile)
         return image
 
 
 class Exporter:
     def __init__(self, settings: Settings, progress: Callable[[int, str], None] = lambda *_: None,
-                 cancel: threading.Event | None = None):
+                 cancel: threading.Event | None = None,
+                 timing: Callable[[float, float], None] = lambda *_: None):
         self.s = settings
         self.progress = progress
         self.cancel = cancel if cancel is not None else threading.Event()
         self.ffmpeg = shutil.which('ffmpeg')
         self.ffprobe = shutil.which('ffprobe')
+        self.timing = timing
+        self.estimate = None
 
     def check(self):
         if self.cancel.is_set():
@@ -168,7 +224,35 @@ class Exporter:
     def process(self, args: list[str], frames=None, probe=False) -> bytes:
         self.check()
         # File-backed diagnostics cannot deadlock when a subprocess fills stderr.
-        with tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as output:
+        with tempfile.TemporaryDirectory(prefix='year-review-progress-') as progress_temp, \
+                tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as output:
+            stats = Path(progress_temp) / 'progress.txt'
+            tracked = not probe and self.estimate is not None
+            if tracked:
+                args = args[:1] + ['-progress', str(stats), '-stats_period', '0.5'] + args[1:]
+            last_poll = float('-inf')
+
+            def update_progress():
+                nonlocal last_poll
+                now = time.monotonic()
+                if not tracked or now - last_poll < .5:
+                    return
+                last_poll = now
+                fraction = self.estimate.fraction
+                try:
+                    with stats.open('rb') as stream:
+                        stream.seek(0, 2)
+                        stream.seek(max(0, stream.tell() - 4096))
+                        lines = stream.read().decode(errors='replace').splitlines()
+                    for line in lines:
+                        if line.startswith('out_time_us='):
+                            value = line.split('=', 1)[1]
+                            if value.lstrip('-').isdigit():
+                                fraction = max(fraction, int(value) / 1_000_000 / self.estimate.duration)
+                except OSError:
+                    pass  # FFmpeg may not have written its first progress record yet.
+                self.estimate.update(fraction)
+
             proc = subprocess.Popen(args, stdin=subprocess.PIPE if frames is not None else subprocess.DEVNULL,
                                     stdout=output, stderr=errors)
             try:
@@ -177,11 +261,13 @@ class Exporter:
                         for frame in frames:
                             self.check()
                             proc.stdin.write(frame.tobytes())
+                            update_progress()
                         proc.stdin.close()
                     except BrokenPipeError:
                         pass
                 while proc.poll() is None:
                     self.check()
+                    update_progress()
                     self.cancel.wait(.1)
                 self.check()
                 if proc.returncode:
@@ -191,6 +277,8 @@ class Exporter:
                 if probe:
                     output.seek(0)
                     return output.read()
+                if tracked:
+                    self.estimate.update(1, force=True)
                 return b''
             finally:
                 if proc.poll() is None:
@@ -225,6 +313,7 @@ class Exporter:
                      + self.encoding(duration, output))
 
     def run(self) -> Path:
+        started = time.monotonic()
         s = self.s
         if not self.ffmpeg or not self.ffprobe:
             raise ValueError('FFmpeg and ffprobe are required. Install them and add them to PATH.')
@@ -232,6 +321,10 @@ class Exporter:
             raise ValueError('Please choose a valid source directory.')
         if s.clip_seconds <= 0 or s.animation_seconds < .5:
             raise ValueError('Clip length must be positive; animation length must be at least 0.5 seconds.')
+        if not 0 <= s.original_volume_percent <= 100:
+            raise ValueError('Original video volume must be between 0 and 100 percent.')
+        if not math.isfinite(s.ending_seconds) or s.ending_seconds <= 0:
+            raise ValueError('Ending image duration must be positive.')
         if s.width % 2 or s.height % 2 or min(s.width, s.height) < 64:
             raise ValueError('Output dimensions must be even and at least 64 pixels.')
         if s.output.suffix.lower() != '.mp4':
@@ -278,14 +371,19 @@ class Exporter:
                 except (RuntimeError, ValueError, StopIteration, KeyError) as exc:
                     raise ValueError(f'Cannot read video {path}: {exc}') from exc
             planned.append(items)
-        total_steps = sum(map(len, months)) + 15
-        done = 0
+        animation_duration = math.ceil(s.animation_seconds * FPS - 1e-6) / FPS
+        ending_duration = max(1, math.ceil(s.ending_seconds * FPS - 1e-6)) / FPS
+        tasks = [('still', 10)]
+        for items in planned:
+            tasks.append(('animation', animation_duration))
+            tasks.extend(('clip', duration) for _, duration, _ in items)
+        tasks.append(('still', ending_duration))
+        tasks.append(('join', sum(duration for _, duration in tasks)))
+        self.estimate = ExportProgress(tasks, s.width * s.height, self.progress, self.timing, started=started)
 
         def report(message):
-            nonlocal done
             self.check()
-            self.progress(int(done / total_steps * 100), message)
-            done += 1
+            self.estimate.begin(message)
 
         # The final rename is atomic. Existing output survives failure or cancellation.
         with tempfile.TemporaryDirectory(prefix='.year-review-', dir=s.output.parent) as temp:
@@ -301,7 +399,7 @@ class Exporter:
                 report(f'Rendering {names[index]} animation…')
                 count = max(1, math.ceil(s.animation_seconds * FPS - 1e-6))
                 duration = count / FPS
-                card = Card(f'{names[index]} {s.year}', s.width, s.height, s.font, duration)
+                card = Card(f'{names[index]} {s.year}', s.width, s.height, s.font, duration, ANIMATIONS[index])
                 output = work / f'{len(segments):04}.mkv'
                 self.process(self.base() + ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{s.width}x{s.height}',
                              '-framerate', str(FPS), '-i', 'pipe:0', '-f', 'lavfi', '-i',
@@ -322,7 +420,7 @@ class Exporter:
                              '-af', f'aresample=48000:async=1:first_pts=0,apad,atrim=duration={duration},asetpts=PTS-STARTPTS']
                     self.process(args + self.encoding(duration, output))
                     segments.append(output)
-            report('Rendering ending image (3 minutes)…')
+            report(f'Rendering ending image ({ending_duration:g} seconds)…')
             with Image.open(s.ending) as source_image:
                 image = ImageOps.exif_transpose(source_image).convert('RGBA')
                 image.thumbnail((s.width, s.height), Image.Resampling.LANCZOS)
@@ -330,23 +428,27 @@ class Exporter:
                 background.paste(image, ((s.width - image.width) // 2, (s.height - image.height) // 2), image)
                 background.save(work / 'ending.png')
             output = work / f'{len(segments):04}.mkv'
-            self.still(work / 'ending.png', 180, output)
+            self.still(work / 'ending.png', ending_duration, output)
             segments.append(output)
             # Use generated relative names to avoid concat path escaping problems.
             (work / 'segments.txt').write_text(''.join(f"file '{p.name}'\n" for p in segments), encoding='utf-8')
             report('Joining video and mixing audio…')
+            original_gain = s.original_volume_percent / 100
+            music_gain = (100 - s.original_volume_percent) / 100
             args = self.base() + ['-f', 'concat', '-safe', '1', '-i', str(work / 'segments.txt')]
             if s.music:
                 args += ['-stream_loop', '-1', '-i', str(s.music), '-filter_complex',
-                         '[0:a:0]volume=0.5[original];[1:a:0]aresample=48000,volume=0.5[music];'
+                         f'[0:a:0]volume={original_gain:.6g}[original];'
+                         f'[1:a:0]aresample=48000,volume={music_gain:.6g}[music];'
                          '[original][music]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]',
                          '-map', '0:v:0', '-map', '[a]']
             else:
-                args += ['-map', '0:v:0', '-map', '0:a:0', '-af', 'volume=0.5']
+                args += ['-map', '0:v:0', '-map', '0:a:0', '-af', f'volume={original_gain:.6g}']
             result = work / 'result.mp4'
             self.process(args + ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
                                  '-movflags', '+faststart', str(result)])
             self.check()
             os.replace(result, s.output)
         self.progress(100, f'Saved: {s.output}')
+        self.timing(time.monotonic() - started, 0)
         return s.output

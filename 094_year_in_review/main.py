@@ -7,12 +7,12 @@ import math
 import sys
 import threading
 
-from PySide6.QtCore import QIODevice, QSaveFile, QThread, QTimer, Signal, QUrl
+from PySide6.QtCore import QIODevice, QSaveFile, Qt, QThread, QTimer, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from render import Cancelled, Exporter, Settings, discover
@@ -20,6 +20,7 @@ from render import Cancelled, Exporter, Settings, discover
 
 class ExportThread(QThread):
     progress = Signal(int, str)
+    timing = Signal(float, float)
     succeeded = Signal(str)
     failed = Signal(str)
     cancelled = Signal()
@@ -31,7 +32,7 @@ class ExportThread(QThread):
 
     def run(self):
         try:
-            path = Exporter(self.settings, self.progress.emit, self.cancel_event).run()
+            path = Exporter(self.settings, self.progress.emit, self.cancel_event, timing=self.timing.emit).run()
             self.succeeded.emit(str(path))
         except Cancelled:
             self.cancelled.emit()
@@ -60,7 +61,10 @@ class MainWindow(QMainWindow):
         self.config = QGroupBox('Movie settings')
         form = QFormLayout(self.config)
         form.setVerticalSpacing(12)
-        layout.addWidget(self.config)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.config)
+        layout.addWidget(scroll, 1)
         self.source = QLineEdit()
         self.source.setPlaceholderText('Folder containing 01, 02, …, 12')
         form.addRow('Source directory', self.path_row(self.source, self.choose_source))
@@ -81,13 +85,13 @@ class MainWindow(QMainWindow):
         form.addRow('Month names', self.language)
         self.clip = QDoubleSpinBox()
         self.clip.setRange(.1, 3600)
-        self.clip.setValue(5)
+        self.clip.setValue(10)
         self.clip.setSuffix(' s')
         self.clip.setDecimals(2)
         form.addRow('First N seconds per video', self.clip)
         self.animation = QDoubleSpinBox()
         self.animation.setRange(.5, 120)
-        self.animation.setValue(4)
+        self.animation.setValue(5)
         self.animation.setSuffix(' s')
         self.animation.setDecimals(2)
         form.addRow('Month animation duration', self.animation)
@@ -97,10 +101,37 @@ class MainWindow(QMainWindow):
         form.addRow('Output size', self.resolution)
         self.ending = QLineEdit()
         self.ending.setPlaceholderText('Select the final photo (required)')
-        form.addRow('Ending image (3 minutes)', self.path_row(self.ending, self.choose_ending))
+        form.addRow('Ending image', self.path_row(self.ending, self.choose_ending))
+        self.ending_duration = QDoubleSpinBox()
+        self.ending_duration.setRange(.1, 86400)
+        self.ending_duration.setDecimals(2)
+        self.ending_duration.setValue(60)
+        self.ending_duration.setSuffix(' s')
+        form.addRow('Ending image duration', self.ending_duration)
         self.music = QLineEdit()
         self.music.setPlaceholderText('Optional — repeats until the movie ends')
         form.addRow('Music file', self.path_row(self.music, self.choose_music))
+        mix = QWidget()
+        mix_layout = QHBoxLayout(mix)
+        mix_layout.setContentsMargins(0, 0, 0, 0)
+        self.mix_slider = QSlider(Qt.Orientation.Horizontal)
+        self.mix_slider.setRange(0, 100)
+        self.mix_slider.setValue(50)
+        self.original_volume = QSpinBox()
+        self.original_volume.setRange(0, 100)
+        self.original_volume.setValue(50)
+        self.original_volume.setSuffix('%')
+        self.original_volume.setToolTip('Original video volume. Background music uses the remaining percentage.')
+        self.music_volume_label = QLabel('Background music: 50%')
+        self.mix_slider.valueChanged.connect(self.original_volume.setValue)
+        self.original_volume.valueChanged.connect(self.mix_slider.setValue)
+        self.original_volume.valueChanged.connect(
+            lambda value: self.music_volume_label.setText(f'Background music: {100 - value}%'))
+        mix_layout.addWidget(QLabel('Original video:'))
+        mix_layout.addWidget(self.original_volume)
+        mix_layout.addWidget(self.mix_slider, 1)
+        mix_layout.addWidget(self.music_volume_label)
+        form.addRow('Audio mix', mix)
         self.font = QLineEdit()
         self.font.setPlaceholderText('Optional — use the default bold font')
         form.addRow('Title / month font', self.path_row(self.font, self.choose_font))
@@ -109,7 +140,7 @@ class MainWindow(QMainWindow):
         form.addRow('Output video', self.path_row(self.output, self.choose_output))
         note = QLabel('Order: title → January card + clips → … → December card + clips → ending image.\n'
                       'All 12 month cards are included. Clips are sorted by filename (2 before 10).\n'
-                      'Audio: original sound 50% + music 50%. Portrait videos and photos keep their proportions.')
+                      'Portrait videos and photos keep their proportions.')
         note.setWordWrap(True)
         form.addRow('', note)
 
@@ -118,6 +149,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.status)
         self.progress = QProgressBar()
         layout.addWidget(self.progress)
+        self.time_estimate = QLabel('Estimated generation time will appear when you start an export.')
+        self.time_estimate.setWordWrap(True)
+        layout.addWidget(self.time_estimate)
         buttons = QHBoxLayout()
         self.generate = QPushButton('Generate')
         self.generate.setMinimumHeight(40)
@@ -145,7 +179,9 @@ class MainWindow(QMainWindow):
         self.text_fields = {'source': self.source, 'ending': self.ending,
                             'music': self.music, 'font': self.font, 'output': self.output}
         self.number_fields = {'year': self.year, 'clip_seconds': self.clip,
-                              'animation_seconds': self.animation}
+                              'animation_seconds': self.animation,
+                              'ending_seconds': self.ending_duration,
+                              'original_volume_percent': self.original_volume}
         self.choice_fields = {'month_language': self.language, 'resolution': self.resolution}
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
@@ -205,7 +241,7 @@ class MainWindow(QMainWindow):
             self.title.setPlainText(values['title'])
         for key, field in self.number_fields.items():
             value = values.get(key)
-            valid_type = type(value) is int if key == 'year' else type(value) in (int, float)
+            valid_type = type(value) is int if isinstance(field, QSpinBox) else type(value) in (int, float)
             if valid_type and field.minimum() <= value <= field.maximum() and math.isfinite(value):
                 field.setValue(value)
         for key, field in self.choice_fields.items():
@@ -291,6 +327,8 @@ class MainWindow(QMainWindow):
                 clip_seconds=self.clip.value(), animation_seconds=self.animation.value(),
                 width=width, height=height, english_months=self.language.currentIndex() == 1,
                 test_generate=test_generate,
+                original_volume_percent=self.original_volume.value(),
+                ending_seconds=self.ending_duration.value(),
             )
             if output.exists() and QMessageBox.question(
                     self, 'Replace existing video?', f'Replace this file after a successful export?\n{output}',
@@ -307,8 +345,10 @@ class MainWindow(QMainWindow):
         self.cancel.setEnabled(True)
         self.progress.setValue(0)
         self.status.setText('Starting test export (first video per month)…' if test_generate else 'Starting export…')
+        self.time_estimate.setText('Estimated total: calculating…')
         self.worker = ExportThread(settings, self)
         self.worker.progress.connect(self.update_progress)
+        self.worker.timing.connect(self.update_timing)
         self.worker.succeeded.connect(self.success)
         self.worker.failed.connect(self.failure)
         self.worker.cancelled.connect(self.cancelled)
@@ -319,6 +359,21 @@ class MainWindow(QMainWindow):
         self.progress.setValue(value)
         self.status.setText(message)
 
+    @staticmethod
+    def format_duration(seconds):
+        seconds = max(0, math.ceil(seconds))
+        hours, seconds = divmod(seconds, 3600)
+        minutes, seconds = divmod(seconds, 60)
+        return f'{hours}h {minutes:02}m {seconds:02}s' if hours else f'{minutes}m {seconds:02}s'
+
+    def update_timing(self, elapsed, remaining):
+        if self.progress.value() >= 100:
+            self.time_estimate.setText(f'Completed in {self.format_duration(elapsed)}')
+        else:
+            self.time_estimate.setText(
+                f'Estimated total: ~{self.format_duration(elapsed + remaining)}  ·  '
+                f'Remaining: ~{self.format_duration(remaining)}  ·  Elapsed: {self.format_duration(elapsed)}')
+
     def success(self, path):
         self.last_output = path
         self.open_output.setEnabled(True)
@@ -326,10 +381,12 @@ class MainWindow(QMainWindow):
         self.status.setText(f'Video saved: {path}')
 
     def failure(self, message):
+        self.time_estimate.setText('Time estimate stopped — export failed.')
         self.status.setText('Export failed. See the error message for details.')
         QMessageBox.critical(self, 'Export failed', message)
 
     def cancelled(self):
+        self.time_estimate.setText('Time estimate stopped — export cancelled.')
         self.status.setText('Export cancelled. Temporary files have been removed.')
         self.progress.setValue(0)
 

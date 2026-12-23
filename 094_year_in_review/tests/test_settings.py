@@ -28,8 +28,10 @@ class SettingsTests(unittest.TestCase):
             window.year.setValue(2027)
             window.clip.setValue(7.25)
             window.animation.setValue(3.75)
+            window.ending_duration.setValue(42.5)
             window.language.setCurrentIndex(1)
             window.resolution.setCurrentIndex(1)
+            window.mix_slider.setValue(70)
             # Persistence happens without Generate or closing the window.
             QTest.qWait(500)
             self.assertTrue(path.is_file())
@@ -41,8 +43,18 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(restored.year.value(), 2027)
             self.assertEqual(restored.clip.value(), 7.25)
             self.assertEqual(restored.animation.value(), 3.75)
+            self.assertEqual(restored.ending_duration.value(), 42.5)
             self.assertEqual(restored.language.currentIndex(), 1)
             self.assertEqual(restored.resolution.currentData(), (1280, 720))
+            self.assertEqual(restored.original_volume.value(), 70)
+            self.assertEqual(restored.mix_slider.value(), 70)
+            self.assertEqual(restored.music_volume_label.text(), 'Background music: 30%')
+            restored.original_volume.setValue(0)
+            self.assertEqual(restored.mix_slider.value(), 0)
+            self.assertEqual(restored.music_volume_label.text(), 'Background music: 100%')
+            restored.original_volume.setValue(100)
+            self.assertEqual(restored.mix_slider.value(), 100)
+            self.assertEqual(restored.music_volume_label.text(), 'Background music: 0%')
             restored.close()
             window.close()
 
@@ -63,6 +75,8 @@ class SettingsTests(unittest.TestCase):
             window.source.setText(temp)
             window.ending.setText(str(ending))
             window.output.setText(str(root / 'movie.mp4'))
+            window.original_volume.setValue(73)
+            window.ending_duration.setValue(12)
             captured = []
 
             def capture(exporter):
@@ -82,6 +96,8 @@ class SettingsTests(unittest.TestCase):
                     self.assertTrue(window.test_generate.isEnabled())
                     self.assertTrue(window.generate.isEnabled())
             self.assertEqual([s.test_generate for s in captured], [True, False])
+            self.assertEqual([s.original_volume_percent for s in captured], [73, 73])
+            self.assertEqual([s.ending_seconds for s in captured], [12, 12])
             self.assertEqual([s.output.name for s in captured], ['movie_test.mp4', 'movie.mp4'])
             self.assertEqual(window.output.text(), str(root / 'movie.mp4'))
             window.close()
@@ -96,16 +112,30 @@ class SettingsTests(unittest.TestCase):
             window.close()
             path.write_text(json.dumps({'title': 'Valid title', 'source': [], 'year': 10**100,
                                         'clip_seconds': -10, 'animation_seconds': 'bad',
-                                        'month_language': True, 'resolution': 99}), encoding='utf-8')
+                                        'month_language': True, 'resolution': 99,
+                                        'original_volume_percent': 50.5}), encoding='utf-8')
             restored = MainWindow(path)
             self.assertEqual(restored.title.toPlainText(), 'Valid title')
             self.assertEqual(restored.source.text(), '')
             self.assertEqual(restored.year.value(), 2026)
-            self.assertEqual(restored.clip.value(), 5)
-            self.assertEqual(restored.animation.value(), 4)
+            self.assertEqual(restored.clip.value(), 10)
+            self.assertEqual(restored.animation.value(), 5)
+            self.assertEqual(restored.ending_duration.value(), 60)
             self.assertEqual(restored.language.currentIndex(), 0)
             self.assertEqual(restored.resolution.currentIndex(), 0)
+            self.assertEqual(restored.original_volume.value(), 50)
             restored.close()
+
+    def test_time_estimate_display(self):
+        with tempfile.TemporaryDirectory() as temp:
+            window = MainWindow(Path(temp) / 'year_in_review.config')
+            window.update_timing(10, 125)
+            self.assertIn('Estimated total: ~2m 15s', window.time_estimate.text())
+            self.assertIn('Remaining: ~2m 05s', window.time_estimate.text())
+            window.progress.setValue(100)
+            window.update_timing(135, 0)
+            self.assertEqual(window.time_estimate.text(), 'Completed in 2m 15s')
+            window.close()
 
 
 if __name__ == '__main__':
