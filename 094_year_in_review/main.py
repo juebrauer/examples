@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from render import Cancelled, Exporter, Settings, discover
+from render import DEFAULT_CLOSING_TEXT, Cancelled, Exporter, Settings, discover
 
 
 class ExportThread(QThread):
@@ -99,6 +99,17 @@ class MainWindow(QMainWindow):
         self.resolution.addItem('Full HD — 1920 × 1080 (30 fps)', (1920, 1080))
         self.resolution.addItem('HD — 1280 × 720 (30 fps)', (1280, 720))
         form.addRow('Output size', self.resolution)
+        self.closing_text = QPlainTextEdit(DEFAULT_CLOSING_TEXT)
+        self.closing_text.setMaximumHeight(90)
+        self.closing_text.setPlaceholderText('Optional — leave empty to skip the closing text')
+        form.addRow('Closing text (before ending image)', self.closing_text)
+        self.closing_duration = QDoubleSpinBox()
+        self.closing_duration.setRange(.5, 120)
+        self.closing_duration.setDecimals(2)
+        self.closing_duration.setValue(10)
+        self.closing_duration.setSuffix(' s')
+        self.closing_duration.setToolTip('Total duration: letters brighten one by one, pause, then explode in reading order.')
+        form.addRow('Closing text animation duration', self.closing_duration)
         self.ending = QLineEdit()
         self.ending.setPlaceholderText('Select the final photo (required)')
         form.addRow('Ending image', self.path_row(self.ending, self.choose_ending))
@@ -134,11 +145,11 @@ class MainWindow(QMainWindow):
         form.addRow('Audio mix', mix)
         self.font = QLineEdit()
         self.font.setPlaceholderText('Optional — use the default bold font')
-        form.addRow('Title / month font', self.path_row(self.font, self.choose_font))
+        form.addRow('Text font', self.path_row(self.font, self.choose_font))
         self.output = QLineEdit()
         self.output.setPlaceholderText('Destination MP4 file')
         form.addRow('Output video', self.path_row(self.output, self.choose_output))
-        note = QLabel('Order: title → January card + clips → … → December card + clips → ending image.\n'
+        note = QLabel('Order: title → January card + clips → … → December card + clips → closing text → ending image.\n'
                       'All 12 month cards are included. Clips are sorted by filename (2 before 10).\n'
                       'Portrait videos and photos keep their proportions.')
         note.setWordWrap(True)
@@ -181,6 +192,7 @@ class MainWindow(QMainWindow):
         self.number_fields = {'year': self.year, 'clip_seconds': self.clip,
                               'animation_seconds': self.animation,
                               'ending_seconds': self.ending_duration,
+                              'closing_seconds': self.closing_duration,
                               'original_volume_percent': self.original_volume}
         self.choice_fields = {'month_language': self.language, 'resolution': self.resolution}
         self.save_timer = QTimer(self)
@@ -191,6 +203,7 @@ class MainWindow(QMainWindow):
         for field in self.text_fields.values():
             field.textChanged.connect(self.schedule_save)
         self.title.textChanged.connect(self.schedule_save)
+        self.closing_text.textChanged.connect(self.schedule_save)
         for field in self.number_fields.values():
             field.valueChanged.connect(self.schedule_save)
         for field in self.choice_fields.values():
@@ -203,6 +216,7 @@ class MainWindow(QMainWindow):
         self.save_timer.stop()
         values = {key: field.text() for key, field in self.text_fields.items()}
         values['title'] = self.title.toPlainText()
+        values['closing_text'] = self.closing_text.toPlainText()
         values.update({key: field.value() for key, field in self.number_fields.items()})
         values.update({key: field.currentIndex() for key, field in self.choice_fields.items()})
         data = (json.dumps(values, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
@@ -239,6 +253,8 @@ class MainWindow(QMainWindow):
                 field.setText(values[key])
         if isinstance(values.get('title'), str):
             self.title.setPlainText(values['title'])
+        if isinstance(values.get('closing_text'), str):
+            self.closing_text.setPlainText(values['closing_text'])
         for key, field in self.number_fields.items():
             value = values.get(key)
             valid_type = type(value) is int if isinstance(field, QSpinBox) else type(value) in (int, float)
@@ -329,6 +345,8 @@ class MainWindow(QMainWindow):
                 test_generate=test_generate,
                 original_volume_percent=self.original_volume.value(),
                 ending_seconds=self.ending_duration.value(),
+                closing_text=self.closing_text.toPlainText().strip(),
+                closing_seconds=self.closing_duration.value(),
             )
             if output.exists() and QMessageBox.question(
                     self, 'Replace existing video?', f'Replace this file after a successful export?\n{output}',

@@ -22,6 +22,7 @@ VIDEO_EXTENSIONS = {'.mp4', '.mov', '.mkv', '.avi', '.m4v', '.mts', '.m2ts', '.w
 GERMAN = 'JANUAR FEBRUAR MÄRZ APRIL MAI JUNI JULI AUGUST SEPTEMBER OKTOBER NOVEMBER DEZEMBER'.split()
 ENGLISH = 'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'.split()
 FPS = 30
+DEFAULT_CLOSING_TEXT = 'Es war ein schönes 2026 mit euch! Ich freue mich auf 2027!'
 ANIMATIONS = ('explode', 'pixel_slide', 'float_up', 'fall_down', 'fly_left', 'fly_right',
               'shrink', 'spin', 'pixel_rain', 'pixel_curtain', 'swirl', 'split')
 
@@ -47,6 +48,8 @@ class Settings:
     test_generate: bool = False
     original_volume_percent: int = 50
     ending_seconds: float = 60.0
+    closing_text: str = DEFAULT_CLOSING_TEXT
+    closing_seconds: float = 10.0
 
 
 def natural_key(path: Path):
@@ -106,7 +109,7 @@ class Card:
     """Twelve month-specific exits, after a pause to read the title."""
     def __init__(self, text: str, width: int, height: int, font_path: Path | None,
                  duration: float = 0, style: str = 'explode'):
-        if style not in ANIMATIONS:
+        if style not in (*ANIMATIONS, 'closing'):
             raise ValueError(f'Unknown animation: {style}')
         self.width, self.height, self.duration = width, height, duration
         self.style = style
@@ -151,10 +154,22 @@ class Card:
         for index, (glyph, x, y) in enumerate(self.glyphs):
             # 28% reading time, staggered letters, final exit ends at 97%.
             start = self.duration * (.28 + .42 * index / max(1, len(self.glyphs) - 1))
+            exit_fraction = .27
+            if self.style == 'closing' and self.duration:
+                # Reveal during 0–45%, read during 45–60%, then explode in reading order.
+                position = index / max(1, len(self.glyphs) - 1)
+                reveal_start = self.duration * .35 * position
+                brightness = min(1.0, max(0.0, (t - reveal_start) / (self.duration * .10)))
+                start = self.duration * (.60 + .22 * position)
+                exit_fraction = .15
+                if t < start:
+                    tile = self.faded(glyph, 1 - brightness)
+                    image.paste(tile, (x, y), tile)
+                    continue
             if not self.duration or t < start:
                 image.paste(glyph, (x, y), glyph)
                 continue
-            age = (t - start) / max(.001, self.duration * .27)
+            age = (t - start) / max(.001, self.duration * exit_fraction)
             if age >= 1:
                 continue
             ease = age * age * (3 - 2 * age)
@@ -181,7 +196,7 @@ class Card:
                                    int(y + dy + (glyph.height - tile.height) / 2)), tile)
                 continue
             for tile, px, py, vx, vy in self.particles[index]:
-                if self.style == 'explode':
+                if self.style in ('explode', 'closing'):
                     dx, dy = vx * age, vy * age + self.height * .25 * age**2
                 elif self.style == 'pixel_slide':
                     direction = -1 if (py // max(3, self.height // 135)) % 2 else 1
@@ -312,6 +327,14 @@ class Exporter:
                      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-map', '0:v:0', '-map', '1:a:0']
                      + self.encoding(duration, output))
 
+    def animation(self, card: Card, output: Path):
+        count = max(1, round(card.duration * FPS))
+        self.process(self.base() + ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{self.s.width}x{self.s.height}',
+                     '-framerate', str(FPS), '-i', 'pipe:0', '-f', 'lavfi', '-i',
+                     'anullsrc=r=48000:cl=stereo', '-map', '0:v:0', '-map', '1:a:0']
+                     + self.encoding(card.duration, output),
+                     frames=(card.frame(frame / FPS) for frame in range(count)))
+
     def run(self) -> Path:
         started = time.monotonic()
         s = self.s
@@ -325,6 +348,8 @@ class Exporter:
             raise ValueError('Original video volume must be between 0 and 100 percent.')
         if not math.isfinite(s.ending_seconds) or s.ending_seconds <= 0:
             raise ValueError('Ending image duration must be positive.')
+        if not math.isfinite(s.closing_seconds) or s.closing_seconds < .5:
+            raise ValueError('Closing animation length must be at least 0.5 seconds.')
         if s.width % 2 or s.height % 2 or min(s.width, s.height) < 64:
             raise ValueError('Output dimensions must be even and at least 64 pixels.')
         if s.output.suffix.lower() != '.mp4':
@@ -373,10 +398,15 @@ class Exporter:
             planned.append(items)
         animation_duration = math.ceil(s.animation_seconds * FPS - 1e-6) / FPS
         ending_duration = max(1, math.ceil(s.ending_seconds * FPS - 1e-6)) / FPS
+        closing_duration = math.ceil(s.closing_seconds * FPS - 1e-6) / FPS
+        closing_card = (Card(s.closing_text, s.width, s.height, s.font, closing_duration, 'closing')
+                        if s.closing_text.strip() else None)
         tasks = [('still', 10)]
         for items in planned:
             tasks.append(('animation', animation_duration))
             tasks.extend(('clip', duration) for _, duration, _ in items)
+        if closing_card:
+            tasks.append(('animation', closing_duration))
         tasks.append(('still', ending_duration))
         tasks.append(('join', sum(duration for _, duration in tasks)))
         self.estimate = ExportProgress(tasks, s.width * s.height, self.progress, self.timing, started=started)
@@ -401,11 +431,7 @@ class Exporter:
                 duration = count / FPS
                 card = Card(f'{names[index]} {s.year}', s.width, s.height, s.font, duration, ANIMATIONS[index])
                 output = work / f'{len(segments):04}.mkv'
-                self.process(self.base() + ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{s.width}x{s.height}',
-                             '-framerate', str(FPS), '-i', 'pipe:0', '-f', 'lavfi', '-i',
-                             'anullsrc=r=48000:cl=stereo', '-map', '0:v:0', '-map', '1:a:0']
-                             + self.encoding(duration, output),
-                             frames=(card.frame(frame / FPS) for frame in range(count)))
+                self.animation(card, output)
                 segments.append(output)
                 for path, duration, audio in items:
                     report(f'Processing {index + 1:02}/{path.name}…')
@@ -420,6 +446,11 @@ class Exporter:
                              '-af', f'aresample=48000:async=1:first_pts=0,apad,atrim=duration={duration},asetpts=PTS-STARTPTS']
                     self.process(args + self.encoding(duration, output))
                     segments.append(output)
+            if closing_card:
+                report('Rendering closing text animation…')
+                output = work / f'{len(segments):04}.mkv'
+                self.animation(closing_card, output)
+                segments.append(output)
             report(f'Rendering ending image ({ending_duration:g} seconds)…')
             with Image.open(s.ending) as source_image:
                 image = ImageOps.exif_transpose(source_image).convert('RGBA')

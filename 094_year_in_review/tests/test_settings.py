@@ -25,6 +25,8 @@ class SettingsTests(unittest.TestCase):
             for key, field in window.text_fields.items():
                 field.setText(str(Path(temp) / f'{key} mit Umlaut ä'))
             window.title.setPlainText('RÜCKBLICK\nUnsere Familie')
+            window.closing_text.setPlainText('Schön war’s mit euch!\nBis 2027!')
+            window.closing_duration.setValue(8.25)
             window.year.setValue(2027)
             window.clip.setValue(7.25)
             window.animation.setValue(3.75)
@@ -40,6 +42,8 @@ class SettingsTests(unittest.TestCase):
             for key, field in restored.text_fields.items():
                 self.assertEqual(field.text(), values[key])
             self.assertEqual(restored.title.toPlainText(), 'RÜCKBLICK\nUnsere Familie')
+            self.assertEqual(restored.closing_text.toPlainText(), 'Schön war’s mit euch!\nBis 2027!')
+            self.assertEqual(restored.closing_duration.value(), 8.25)
             self.assertEqual(restored.year.value(), 2027)
             self.assertEqual(restored.clip.value(), 7.25)
             self.assertEqual(restored.animation.value(), 3.75)
@@ -77,6 +81,8 @@ class SettingsTests(unittest.TestCase):
             window.output.setText(str(root / 'movie.mp4'))
             window.original_volume.setValue(73)
             window.ending_duration.setValue(12)
+            window.closing_text.setPlainText('Bis bald!')
+            window.closing_duration.setValue(6.5)
             captured = []
 
             def capture(exporter):
@@ -98,6 +104,8 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual([s.test_generate for s in captured], [True, False])
             self.assertEqual([s.original_volume_percent for s in captured], [73, 73])
             self.assertEqual([s.ending_seconds for s in captured], [12, 12])
+            self.assertEqual([s.closing_text for s in captured], ['Bis bald!', 'Bis bald!'])
+            self.assertEqual([s.closing_seconds for s in captured], [6.5, 6.5])
             self.assertEqual([s.output.name for s in captured], ['movie_test.mp4', 'movie.mp4'])
             self.assertEqual(window.output.text(), str(root / 'movie.mp4'))
             window.close()
@@ -121,6 +129,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(restored.clip.value(), 10)
             self.assertEqual(restored.animation.value(), 5)
             self.assertEqual(restored.ending_duration.value(), 60)
+            self.assertEqual(restored.closing_duration.value(), 10)
             self.assertEqual(restored.language.currentIndex(), 0)
             self.assertEqual(restored.resolution.currentIndex(), 0)
             self.assertEqual(restored.original_volume.value(), 50)

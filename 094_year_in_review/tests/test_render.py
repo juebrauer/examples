@@ -20,6 +20,29 @@ def ffmpeg(*args):
 
 
 class RenderTests(unittest.TestCase):
+    def test_closing_reveal_pause_and_ordered_explosion(self):
+        card = Card('ABC\nDEF', 640, 360, None, 10, 'closing')
+        self.assertEqual(card.frame(0).tobytes(), card.background.tobytes())
+        first_glyph, x, y = card.glyphs[0]
+        region = (x, y, x + first_glyph.width, y + first_glyph.height)
+        def brightness(t):
+            return sum(card.frame(t).crop(region).tobytes())
+        self.assertLess(brightness(.2), brightness(.5))
+        self.assertLess(brightness(.5), brightness(1))
+        # Early in the reveal the last glyph is still absent.
+        last, x, y = card.glyphs[-1]
+        region_last = (x, y, x + last.width, y + last.height)
+        self.assertEqual(card.frame(1).crop(region_last).tobytes(),
+                         card.background.crop(region_last).tobytes())
+        self.assertEqual(card.frame(4.5).tobytes(), card.frame(5.9).tobytes())
+        # The first letter has burst while the last remains intact.
+        self.assertNotEqual(card.frame(7.7).crop(region).tobytes(), card.frame(5).crop(region).tobytes())
+        # Ignore flying fragments from earlier letters crossing the last letter's bounds.
+        card.particles = [[] for _ in card.glyphs]
+        self.assertEqual(card.frame(7.7).crop(region_last).tobytes(), card.frame(5).crop(region_last).tobytes())
+        self.assertNotEqual(card.frame(8.3).crop(region_last).tobytes(), card.frame(5).crop(region_last).tobytes())
+        self.assertEqual(card.frame(9.9).tobytes(), card.background.tobytes())
+
     def test_discovery_and_animation(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -64,20 +87,23 @@ class RenderTests(unittest.TestCase):
             Image.new('RGB', (160, 90), 'yellow').save(ending)
             output = root / 'final.mp4'
             settings = Settings(root, output, ending, music, clip_seconds=.3,
-                                animation_seconds=.5, width=320, height=180)
+                                animation_seconds=.5, width=320, height=180, closing_seconds=2)
             stages = []
             timings = []
             exporter = Exporter(settings, lambda value, message: stages.append((value, message)),
                                 timing=lambda elapsed, remaining: timings.append((elapsed, remaining)))
             exporter.run()
             info = exporter.probe(output)
-            self.assertAlmostEqual(float(info['format']['duration']), 76.8, delta=.12)
+            self.assertAlmostEqual(float(info['format']['duration']), 78.8, delta=.12)
             video = next(s for s in info['streams'] if s['codec_type'] == 'video')
             self.assertEqual((video['width'], video['height']), (320, 180))
             audio = next(s for s in info['streams'] if s['codec_type'] == 'audio')
             self.assertEqual((audio['channels'], audio['sample_rate']), (2, '48000'))
             self.assertEqual(stages[-1][0], 100)
-            self.assertEqual(len({s for _, s in stages if 'animation' in s}), 12)
+            self.assertEqual(len({s for _, s in stages if 'animation' in s}), 13)
+            messages = list(dict.fromkeys(message for _, message in stages))
+            self.assertLess(messages.index('Rendering closing text animation…'),
+                            messages.index('Rendering ending image (60 seconds)…'))
             self.assertGreater(len(timings), 15)
             self.assertTrue(all(math.isfinite(e) and math.isfinite(r) and e >= 0 and r >= 0 for e, r in timings))
             self.assertEqual(timings[-1][1], 0)
@@ -92,7 +118,8 @@ class RenderTests(unittest.TestCase):
             self.assertGreater(pixel(10.9)[1], 90)   # silent portrait footage
             self.assertLess(max(pixel(10.9, 10, 90)), 15)  # black side bars
             self.assertGreater(pixel(11.6)[2], 200)  # February
-            for t in (17, 76.6):
+            self.assertLess(max(pixel(16.81, 10, 10)), 60)  # closing text before the yellow photo
+            for t in (18.9, 78.6):
                 r, g, b = pixel(t)
                 self.assertGreater(min(r, g), 200)
                 self.assertLess(b, 25)
@@ -125,7 +152,7 @@ class RenderTests(unittest.TestCase):
             test_output = root / 'final_test.mp4'
             test_stages = []
             test_exporter = Exporter(replace(settings, output=test_output, test_generate=True,
-                                             original_volume_percent=80, ending_seconds=3),
+                                             original_volume_percent=80, ending_seconds=3, closing_text=''),
                                      lambda value, message: test_stages.append(message))
             test_exporter.run()
             test_info = test_exporter.probe(test_output)
