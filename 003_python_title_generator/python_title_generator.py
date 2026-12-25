@@ -1,415 +1,504 @@
 #!/usr/bin/env python3
-"""
-Title Video Generator
-Creates a video with typewriter effect, blinking cursor, and very subtle typewriter sound effects.
+"""Cinema Title Generator — run this file to open the PySide6 editor."""
+from __future__ import annotations
 
-Usage:
-    python generate_title_video.py "Your text here"
-    
-    - Text: The text to display
-    - Output filename is automatically generated from the text
-      (lowercase, spaces replaced with underscores, .mp4 extension)
-    
-Examples:
-    python generate_title_video.py "Once upon a time"
-    → Creates: once_upon_a_time.mp4
-    
-    python generate_title_video.py "Es war einmal ..."
-    → Creates: es_war_einmal_....mp4
-    
-Features:
-    - Typewriter effect with character-by-character reveal
-    - Randomized delays (40-200ms) for natural typing rhythm
-    - Blinking block cursor
-    - Automatic text wrapping with proper margins
-    - Very subtle typewriter sound for each character
-    - Full HD (1920x1080) output
-    - Auto-generated output filename
-"""
-
-import sys
-import os
+from dataclasses import replace
 from pathlib import Path
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
-from PySide6.QtCore import Qt, QTimer, QSize
-from PySide6.QtGui import QFont, QPainter, QPixmap, QColor, QFontMetrics
-import subprocess
-import tempfile
-import shutil
-import numpy as np
-import wave
-import random
-import re
+import sys
+import threading
+import time
+
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
+    QFontComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSlider, QSpinBox,
+    QScrollArea, QSplitter, QVBoxLayout, QWidget,
+)
+
+from title_audio import SOUND_PRESETS, SoundPlayer
+
+from title_render import (Cancelled, FPS, HEIGHT, Settings, TitleAnimation, WIDTH,
+                          export_batch, load_settings, output_paths, save_settings, split_titles,
+                          validate_batch)
+
+SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
 
 
-def text_to_filename(text):
-    """Convert text to a safe filename"""
-    # Convert to lowercase
-    filename = text.lower()
-    
-    # Replace spaces with underscores
-    filename = filename.replace(' ', '_')
-    
-    # Remove or replace special characters that are problematic in filenames
-    # Keep only alphanumeric, underscores, hyphens, and dots
-    filename = re.sub(r'[^\w\-.]', '', filename)
-    
-    # Remove leading/trailing underscores or dots
-    filename = filename.strip('_.')
-    
-    # Limit length to reasonable filename size (100 chars before .mp4)
-    if len(filename) > 100:
-        filename = filename[:100].rstrip('_.')
-    
-    # Add .mp4 extension
-    filename = filename + '.mp4'
-    
-    return filename
+def timestamp(seconds):
+    minutes, seconds = divmod(max(0, seconds), 60)
+    return f"{int(minutes):02d}:{seconds:04.1f}"
 
 
-class TitleWidget(QWidget):
-    """Widget for displaying animated title text"""
-    
-    def __init__(self, text, output_path):
+class Preview(QWidget):
+    def __init__(self):
         super().__init__()
-        self.full_text = text
-        self.output_path = output_path
-        
-        # Animation state
-        self.current_text = ""
-        self.current_index = 0
-        self.cursor_visible = True
-        self.animation_finished = False
-        self.end_wait_frames = 0
-        
-        # Random delay settings (40-200ms between characters)
-        self.min_delay_ms = 40
-        self.max_delay_ms = 200
-        self.next_char_delay = random.randint(self.min_delay_ms, self.max_delay_ms)
-        
-        # Frame capture
-        self.frames = []
-        self.temp_dir = tempfile.mkdtemp()
-        self.frame_number = 0
-        
-        # FPS for the video (30 fps)
-        self.fps = 30
-        self.frame_time_ms = 1000 // self.fps  # approx. 33ms per frame
-        
-        # Audio setup
-        self.sample_rate = 44100  # Hz
-        self.audio_timeline = []
-        self.generate_typewriter_sound()
-        
-        self.init_ui()
-        self.start_animation()
-    
-    def generate_typewriter_sound(self):
-        """Generate a very subtle typewriter click sound"""
-        duration = 0.035  # 35ms sound (even shorter)
-        samples = int(self.sample_rate * duration)
-        
-        # Create a very subtle click sound with quick attack and decay
-        t = np.linspace(0, duration, samples)
-        
-        # Mix of frequencies for realistic but very subtle typewriter sound
-        freq1 = 800  # Main click frequency
-        freq2 = 1200  # Harmonic
-        freq3 = 400   # Bass component
-        
-        # Much lower amplitudes for very quiet sound
-        sound = (
-            0.04 * np.sin(2 * np.pi * freq1 * t) +
-            0.025 * np.sin(2 * np.pi * freq2 * t) +
-            0.015 * np.sin(2 * np.pi * freq3 * t)
-        )
-        
-        # Apply envelope (quick attack, exponential decay)
-        envelope = np.exp(-t * 70)  # Even faster decay for more subtle sound
-        sound = sound * envelope
-        
-        # Add minimal noise
-        noise = np.random.normal(0, 0.002, samples)
-        sound = sound + noise
-        
-        # Normalize to prevent clipping, but keep it very quiet
-        sound = sound / np.max(np.abs(sound)) * 0.08  # Much lower volume (was 0.15)
-        
-        self.typewriter_sound = sound
-        
-    def init_ui(self):
-        """Initialize UI"""
-        # Window size
-        self.setFixedSize(1920, 1080)
-        self.setWindowTitle("Title Video Generator")
-        
-        # Black background
-        self.setStyleSheet("background-color: black;")
-        
-        # Label for the text
-        self.label = QLabel(self)
-        self.label.setAlignment(Qt.AlignCenter)
-        self.label.setGeometry(0, 0, 1920, 1080)
-        self.label.setWordWrap(True)
-        
-        # Font
-        font = QFont("Courier New", 72, QFont.Bold)
-        self.label.setFont(font)
-        self.label.setStyleSheet("color: white; background-color: black;")
-        
-        # Calculate text area with margins (10% margin on each side)
-        self.text_width = int(1920 * 0.8)  # 80% of screen width
-        self.margin_left = int(1920 * 0.1)  # 10% margin
-        
-    def wrap_text(self, text):
-        """Wrap text into lines that fit the available width"""
-        metrics = QFontMetrics(self.label.font())
-        words = text.split(' ')
-        lines = []
-        current_line = []
-        
-        for word in words:
-            # Try adding the word to the current line
-            test_line = ' '.join(current_line + [word])
-            line_width = metrics.horizontalAdvance(test_line + "█")  # Include cursor width
-            
-            if line_width <= self.text_width:
-                current_line.append(word)
-            else:
-                # Current line is full, start a new line
-                if current_line:
-                    lines.append(' '.join(current_line))
-                current_line = [word]
-                
-                # Check if single word is too long
-                if metrics.horizontalAdvance(word + "█") > self.text_width:
-                    # Word itself is too long, we need to break it
-                    # For now, just add it anyway (could be improved)
-                    pass
-        
-        # Add the last line
-        if current_line:
-            lines.append(' '.join(current_line))
-        
-        return '\n'.join(lines)
-        
-    def start_animation(self):
-        """Start animation"""
-        # Timer for frame updates
-        self.frame_timer = QTimer()
-        self.frame_timer.timeout.connect(self.update_frame)
-        self.frame_timer.start(self.frame_time_ms)
-        
-        # Counter for character timing
-        self.char_timer_counter = 0
-        self.cursor_blink_counter = 0
-        
-    def update_frame(self):
-        """Frame update for animation"""
-        if not self.animation_finished:
-            # Add character with random delay
-            self.char_timer_counter += self.frame_time_ms
-            
-            if self.char_timer_counter >= self.next_char_delay and self.current_index < len(self.full_text):
-                self.current_text += self.full_text[self.current_index]
-                self.current_index += 1
-                self.char_timer_counter = 0
-                
-                # Generate new random delay for next character (50-150ms)
-                self.next_char_delay = random.randint(self.min_delay_ms, self.max_delay_ms)
-                
-                # Add typewriter sound to audio timeline
-                # Calculate timestamp in seconds
-                timestamp = (self.frame_number / self.fps)
-                self.audio_timeline.append(timestamp)
-            
-            # Cursor blink (every 500ms)
-            self.cursor_blink_counter += self.frame_time_ms
-            if self.cursor_blink_counter >= 500:
-                self.cursor_visible = not self.cursor_visible
-                self.cursor_blink_counter = 0
-            
-            # Wrap text to multiple lines
-            wrapped_text = self.wrap_text(self.current_text)
-            
-            # Display text with cursor
-            if self.current_index < len(self.full_text):
-                # During typing: cursor always visible
-                display_text = wrapped_text + "█"
-            else:
-                # After typing: cursor blinks
-                if self.cursor_visible:
-                    display_text = wrapped_text + "█"
-                else:
-                    display_text = wrapped_text + " "
-            
-            self.label.setText(display_text)
-            
-            # Check if animation finished
-            if self.current_index >= len(self.full_text):
-                self.end_wait_frames += 1
-                # Wait 3 seconds = 3 * fps frames
-                if self.end_wait_frames >= 3 * self.fps:
-                    self.animation_finished = True
-        else:
-            # Animation finished - create video
-            self.frame_timer.stop()
-            self.create_audio()
-            self.create_video()
-            QApplication.quit()
-            return
-        
-        # Save frame
-        self.capture_frame()
-    
-    def capture_frame(self):
-        """Save current frame as image"""
-        # Screenshot of widget
-        pixmap = self.grab()
-        
-        # Save frame
-        frame_path = os.path.join(self.temp_dir, f"frame_{self.frame_number:06d}.png")
-        pixmap.save(frame_path)
-        self.frames.append(frame_path)
-        self.frame_number += 1
-    
-    def create_audio(self):
-        """Create audio file from timeline"""
-        print(f"\nCreating audio with {len(self.audio_timeline)} typewriter sounds...")
-        
-        # Calculate total duration (video duration)
-        video_duration = self.frame_number / self.fps
-        total_samples = int(video_duration * self.sample_rate)
-        
-        # Create empty audio buffer
-        audio_buffer = np.zeros(total_samples)
-        
-        # Add each typewriter sound at its timestamp
-        for timestamp in self.audio_timeline:
-            start_sample = int(timestamp * self.sample_rate)
-            end_sample = start_sample + len(self.typewriter_sound)
-            
-            # Make sure we don't exceed buffer length
-            if end_sample <= total_samples:
-                audio_buffer[start_sample:end_sample] += self.typewriter_sound
-            else:
-                # Truncate sound if it goes beyond buffer
-                remaining = total_samples - start_sample
-                if remaining > 0:
-                    audio_buffer[start_sample:] += self.typewriter_sound[:remaining]
-        
-        # Normalize to prevent clipping but keep it very subtle
-        max_val = np.max(np.abs(audio_buffer))
-        if max_val > 0:
-            audio_buffer = audio_buffer / max_val * 0.15  # Very low volume (was 0.3)
-        
-        # Convert to 16-bit PCM
-        audio_data = (audio_buffer * 32767).astype(np.int16)
-        
-        # Save as WAV file
-        self.audio_path = os.path.join(self.temp_dir, "audio.wav")
-        with wave.open(self.audio_path, 'w') as wav_file:
-            wav_file.setnchannels(1)  # Mono
-            wav_file.setsampwidth(2)  # 16-bit
-            wav_file.setframerate(self.sample_rate)
-            wav_file.writeframes(audio_data.tobytes())
-        
-        print(f"✓ Audio created: {self.audio_path}")
-    
-    def create_video(self):
-        """Create video from frames"""
-        print(f"\nCreating video with {len(self.frames)} frames...")
-        print(f"FPS: {self.fps}")
-        
-        # ffmpeg command with audio
-        frame_pattern = os.path.join(self.temp_dir, "frame_%06d.png")
-        
-        cmd = [
-            'ffmpeg',
-            '-y',  # Overwrite without asking
-            '-framerate', str(self.fps),
-            '-i', frame_pattern,
-            '-i', self.audio_path,  # Add audio input
-            '-c:v', 'libx264',
-            '-pix_fmt', 'yuv420p',
-            '-preset', 'medium',
-            '-crf', '23',
-            '-c:a', 'aac',  # Audio codec
-            '-b:a', '192k',  # Audio bitrate
-            '-shortest',  # End when shortest stream ends
-            self.output_path
-        ]
-        
+        self.animation = None
+        self.seconds = 0.0
+        self.setMinimumSize(400, 225)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#08090b"))
+        scale = min(self.width() / WIDTH, self.height() / HEIGHT)
+        painter.translate((self.width() - WIDTH * scale) / 2,
+                          (self.height() - HEIGHT * scale) / 2)
+        painter.scale(scale, scale)
+        painter.setClipRect(0, 0, WIDTH, HEIGHT)
+        if self.animation:
+            self.animation.paint(painter, self.seconds)
+        painter.end()
+
+
+class ExportWorker(QThread):
+    progress = Signal(int)
+    current = Signal(str)
+    result = Signal(str, str)
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        self.cancelled = threading.Event()
+
+    def run(self):
+        def current(index, total, path):
+            self.current.emit(f"Generating {index} / {total}: {path.name}")
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-            print(f"\n✓ Video successfully created: {self.output_path}")
-            print(f"✓ Video includes typewriter sound effects")
-            
-            # Cleanup
-            shutil.rmtree(self.temp_dir)
-            print(f"✓ Temporary files deleted")
-            
-        except subprocess.CalledProcessError as e:
-            print(f"\n✗ Error creating video:")
-            print(e.stderr)
-            sys.exit(1)
-        except FileNotFoundError:
-            print("\n✗ Error: ffmpeg not found!")
-            print("Please install ffmpeg:")
-            print("  Ubuntu/Debian: sudo apt-get install ffmpeg")
-            print("  macOS: brew install ffmpeg")
-            print("  Windows: https://ffmpeg.org/download.html")
-            sys.exit(1)
+            paths = export_batch(self.settings, self.cancelled, self.progress.emit, current)
+        except Cancelled:
+            self.result.emit("cancelled", "Export cancelled. Completed videos were kept.")
+        except Exception as exc:
+            self.result.emit("error", f"Export failed. Completed videos were kept.\n{exc}")
+        else:
+            self.result.emit("success", f"Saved {len(paths)} video(s) to {paths[0].parent}")
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings_path=SETTINGS_PATH):
+        super().__init__()
+        self.settings_path = settings_path
+        warning = ""
+        try:
+            self.settings = load_settings(settings_path)
+        except (OSError, ValueError, TypeError) as exc:
+            self.settings = Settings()
+            warning = f"Could not load settings: {exc}"
+        self.worker = None
+        self.sound_player = None
+        self.last_sound_count = 0
+        self.playing = False
+        self.preview_error = ""
+        self.setWindowTitle("Cinema Title Generator")
+        self.resize(1240, 940)
+        root_widget = QWidget()
+        self.setCentralWidget(root_widget)
+        root = QVBoxLayout(root_widget)
+        title = QLabel("CINEMA TITLES")
+        title.setStyleSheet("font-size: 24px; font-weight: 600; color: #e8dcc0; padding: 8px;")
+        root.addWidget(title)
+        root.addWidget(QLabel(f"Typewriter titles • {WIDTH} × {HEIGHT} • {FPS} fps • One MP4 per title"))
+        splitter = QSplitter()
+        root.addWidget(splitter, 1)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.addWidget(QLabel("Titles — one title per line"))
+        self.titles = QPlainTextEdit(self.settings.titles)
+        self.titles.setPlaceholderText("Once upon a time…\nThe next chapter")
+        left_layout.addWidget(self.titles, 1)
+        self.file_list = QPlainTextEdit()
+        self.file_list.setReadOnly(True)
+        self.file_list.setMaximumHeight(140)
+        left_layout.addWidget(QLabel("Output filenames"))
+        left_layout.addWidget(self.file_list)
+        hint = QLabel("Each non-empty line becomes a separate video.\nLong titles wrap automatically. The text stays in place while typing.")
+        hint.setWordWrap(True)
+        left_layout.addWidget(hint)
+        splitter.addWidget(left)
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        self.selection = QComboBox()
+        self.selection.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.selection.setMinimumContentsLength(20)
+        right_layout.addWidget(QLabel("Preview title"))
+        right_layout.addWidget(self.selection)
+        self.preview = Preview()
+        right_layout.addWidget(self.preview, 1)
+        self.preview_message = QLabel()
+        self.preview_message.setWordWrap(True)
+        self.preview_message.setTextFormat(Qt.TextFormat.PlainText)
+        right_layout.addWidget(self.preview_message)
+        playback = QHBoxLayout()
+        self.play = QPushButton("Play")
+        self.play.clicked.connect(self.toggle_play)
+        playback.addWidget(self.play)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 10000)
+        self.slider.valueChanged.connect(self.seek)
+        playback.addWidget(self.slider, 1)
+        self.time_label = QLabel()
+        playback.addWidget(self.time_label)
+        right_layout.addLayout(playback)
+        form = QFormLayout()
+        self.font = QFontComboBox()
+        self.font.setCurrentFont(QFont(self.settings.font))
+        form.addRow("Font", self.font)
+        self.font_size = QSpinBox()
+        self.font_size.setRange(16, 160)
+        self.font_size.setValue(self.settings.font_size)
+        self.font_size.setSuffix(" px")
+        form.addRow("Font size", self.font_size)
+        self.speed = QDoubleSpinBox()
+        self.speed.setRange(1, 60)
+        self.speed.setValue(self.settings.speed)
+        self.speed.setSuffix(" characters / second")
+        form.addRow("Typing speed", self.speed)
+        self.timing = QComboBox()
+        self.timing.addItem("Random intervals", "random")
+        self.timing.addItem("Equal intervals", "uniform")
+        self.timing.setCurrentIndex(self.timing.findData(self.settings.timing))
+        form.addRow("Character timing", self.timing)
+        pause_row = QHBoxLayout()
+        self.word_pause = QCheckBox("Pause after each word")
+        self.word_pause.setChecked(self.settings.word_pause)
+        pause_row.addWidget(self.word_pause)
+        self.pause_seconds = QDoubleSpinBox()
+        self.pause_seconds.setRange(0, 5)
+        self.pause_seconds.setSingleStep(.1)
+        self.pause_seconds.setValue(self.settings.word_pause_seconds)
+        self.pause_seconds.setSuffix(" s")
+        self.pause_seconds.setEnabled(self.settings.word_pause)
+        self.word_pause.toggled.connect(self.pause_seconds.setEnabled)
+        pause_row.addWidget(self.pause_seconds)
+        form.addRow("Word pauses", pause_row)
+        self.hold = QDoubleSpinBox()
+        self.hold.setRange(.5, 30)
+        self.hold.setValue(self.settings.hold_seconds)
+        self.hold.setSuffix(" s")
+        form.addRow("Hold finished title", self.hold)
+        self.cursor = QComboBox()
+        for label, value in (("Block cursor", "block"), ("Line cursor", "line"), ("No cursor", "none")):
+            self.cursor.addItem(label, value)
+        self.cursor.setCurrentIndex(self.cursor.findData(self.settings.cursor))
+        form.addRow("Cursor", self.cursor)
+        sound_row = QHBoxLayout()
+        self.sound_combo = QComboBox()
+        for key, label in SOUND_PRESETS:
+            self.sound_combo.addItem(label, key)
+        self.sound_combo.addItem("No sound", "none")
+        self.sound_combo.setCurrentIndex(self.sound_combo.findData(self.settings.sound))
+        sound_row.addWidget(self.sound_combo, 1)
+        self.audition = QPushButton("Listen")
+        self.audition.setToolTip("Play one keystroke using the selected sound and volume")
+        self.audition.clicked.connect(self.listen_sound)
+        sound_row.addWidget(self.audition)
+        form.addRow("Keystroke sound", sound_row)
+        volume_row = QHBoxLayout()
+        self.sound_volume = QSlider(Qt.Orientation.Horizontal)
+        self.sound_volume.setRange(0, 100)
+        self.sound_volume.setValue(self.settings.sound_volume)
+        self.volume_label = QLabel()
+        volume_row.addWidget(self.sound_volume, 1)
+        volume_row.addWidget(self.volume_label)
+        form.addRow("Sound volume", volume_row)
+        colors = QHBoxLayout()
+        for key, label in (("foreground", "Text color"), ("background", "Background color")):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, k=key: self.pick_color(k))
+            setattr(self, key, button)
+            colors.addWidget(button)
+        form.addRow("Colors", colors)
+        form_widget = QWidget()
+        form_widget.setLayout(form)
+        form_scroll = QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setMinimumHeight(260)
+        form_scroll.setWidget(form_widget)
+        right_layout.addWidget(form_scroll)
+        splitter.addWidget(right)
+        splitter.setSizes([420, 780])
+        destination = QHBoxLayout()
+        destination.addWidget(QLabel("Output folder"))
+        self.output = QLineEdit(self.settings.output_folder)
+        destination.addWidget(self.output, 1)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self.browse)
+        destination.addWidget(browse)
+        root.addLayout(destination)
+        actions = QHBoxLayout()
+        self.generate = QPushButton("Generate all titles")
+        self.generate.setStyleSheet("background: #9f8759; color: white; font-weight: bold; padding: 10px 24px;")
+        self.generate.clicked.connect(self.start_export)
+        actions.addWidget(self.generate)
+        self.cancel = QPushButton("Cancel export")
+        self.cancel.setEnabled(False)
+        self.cancel.clicked.connect(self.cancel_export)
+        actions.addWidget(self.cancel)
+        self.progress = QProgressBar()
+        self.progress.setValue(0)
+        actions.addWidget(self.progress, 1)
+        root.addLayout(actions)
+        self.status = QLabel(warning or "Ready. Settings are saved automatically.")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        root.addWidget(self.status)
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.setInterval(400)
+        self.debounce.timeout.connect(self.changed)
+        self.selection.currentIndexChanged.connect(self.rebuild_preview)
+        for signal in (self.titles.textChanged, self.output.textChanged,
+                       self.font.currentFontChanged, self.font_size.valueChanged,
+                       self.speed.valueChanged, self.timing.currentIndexChanged,
+                       self.word_pause.toggled, self.pause_seconds.valueChanged,
+                       self.hold.valueChanged, self.cursor.currentIndexChanged,
+                       self.sound_combo.currentIndexChanged, self.sound_volume.valueChanged):
+            signal.connect(self.schedule_change)
+        self.sound_combo.currentIndexChanged.connect(self.update_sound_controls)
+        self.sound_volume.valueChanged.connect(self.update_sound_controls)
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start()
+        self.refresh_titles()
+        self.update_colors()
+        self.update_sound_controls()
+
+    def collect(self):
+        return replace(self.settings, titles=self.titles.toPlainText(),
+                       output_folder=self.output.text().strip(), font=self.font.currentFont().family(),
+                       font_size=self.font_size.value(), speed=self.speed.value(),
+                       timing=self.timing.currentData(), word_pause=self.word_pause.isChecked(),
+                       word_pause_seconds=self.pause_seconds.value(), hold_seconds=self.hold.value(),
+                       cursor=self.cursor.currentData(), sound=self.sound_combo.currentData(),
+                       sound_volume=self.sound_volume.value())
+
+    def schedule_change(self, *args):
+        self.debounce.start()
+
+    def persist(self):
+        self.settings = self.collect()
+        try:
+            save_settings(self.settings_path, self.settings)
+        except (OSError, ValueError) as exc:
+            self.status.setText(f"Could not save settings: {exc}")
+
+    def changed(self):
+        self.persist()
+        self.refresh_titles()
+
+    def refresh_titles(self):
+        titles = split_titles(self.titles.toPlainText())
+        old_index = max(0, self.selection.currentIndex())
+        self.selection.blockSignals(True)
+        self.selection.clear()
+        for index, title in enumerate(titles, 1):
+            self.selection.addItem(f"{index:03d}  {title}")
+            self.selection.setItemData(index - 1, title, Qt.ItemDataRole.ToolTipRole)
+        if titles:
+            self.selection.setCurrentIndex(min(old_index, len(titles) - 1))
+        self.selection.blockSignals(False)
+        self.file_list.setPlainText("\n".join(path.name for path in output_paths(self.collect())))
+        self.rebuild_preview()
+
+    def rebuild_preview(self, *args):
+        self.playing = False
+        self.stop_sound()
+        self.play.setText("Play")
+        self.preview.animation = None
+        self.preview_error = ""
+        titles = split_titles(self.titles.toPlainText())
+        index = self.selection.currentIndex()
+        if 0 <= index < len(titles):
+            try:
+                self.preview.animation = TitleAnimation(titles[index], self.collect())
+            except ValueError as exc:
+                self.preview_error = str(exc)
+        self.preview_message.setText(self.preview_error)
+        self.play.setEnabled(self.preview.animation is not None)
+        self.slider.setEnabled(self.preview.animation is not None)
+        self.slider.setValue(0)
+        self.seek(0)
+
+    def seek(self, value):
+        duration = self.preview.animation.duration if self.preview.animation else 0
+        self.preview.seconds = value / 10000 * duration
+        self.stop_sound()
+        self.last_sound_count = (self.preview.animation.visible_count(self.preview.seconds)
+                                 if self.preview.animation else 0)
+        self.update_time()
+        if self.playing:
+            self.started = time.monotonic() - self.preview.seconds
+        self.preview.update()
+
+    def update_time(self):
+        duration = self.preview.animation.duration if self.preview.animation else 0
+        self.time_label.setText(f"{timestamp(self.preview.seconds)} / {timestamp(duration)}")
+
+    def toggle_play(self):
+        if self.debounce.isActive():
+            self.debounce.stop()
+            self.changed()
+        if not self.preview.animation:
+            return
+        self.playing = not self.playing
+        if self.playing:
+            if self.slider.value() == 10000:
+                self.slider.setValue(0)
+            self.started = time.monotonic() - self.preview.seconds
+            self.prepare_sound()
+        else:
+            self.stop_sound()
+        self.play.setText("Pause" if self.playing else "Play")
+
+    def stop_sound(self):
+        if self.sound_player:
+            self.sound_player.stop()
+
+    def prepare_sound(self):
+        sound = self.sound_combo.currentData()
+        if sound == "none" or not self.sound_volume.value():
+            return False
+        try:
+            if self.sound_player is None:
+                self.sound_player = SoundPlayer(self)
+            self.sound_player.configure(sound, self.sound_volume.value())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return False
+        return True
+
+    def listen_sound(self):
+        self.playing = False
+        self.play.setText("Play")
+        self.stop_sound()
+        if self.prepare_sound():
+            self.sound_player.play()
+
+    def update_sound_controls(self, *args):
+        self.volume_label.setText(f"{self.sound_volume.value()}%")
+        self.audition.setEnabled(self.sound_combo.currentData() != "none" and self.sound_volume.value() > 0)
+        self.stop_sound()
+
+    def tick(self):
+        if not self.playing or not self.preview.animation:
+            return
+        seconds = min(time.monotonic() - self.started, self.preview.animation.duration)
+        count = self.preview.animation.visible_count(seconds)
+        if self.sound_player and self.sound_combo.currentData() != "none" and self.sound_volume.value():
+            for cluster, _ in self.preview.animation.clusters[self.last_sound_count:count]:
+                if not cluster.isspace():
+                    self.sound_player.play()
+        self.last_sound_count = count
+        self.slider.blockSignals(True)
+        self.slider.setValue(round(seconds / self.preview.animation.duration * 10000))
+        self.slider.blockSignals(False)
+        self.preview.seconds = seconds
+        self.update_time()
+        self.preview.update()
+        if seconds >= self.preview.animation.duration:
+            self.playing = False
+            self.play.setText("Play")
+
+    def update_colors(self):
+        for key in ("foreground", "background"):
+            getattr(self, key).setToolTip(getattr(self.settings, key))
+
+    def pick_color(self, key):
+        color = QColorDialog.getColor(QColor(getattr(self.settings, key)), self, "Choose color")
+        if color.isValid():
+            setattr(self.settings, key, color.name())
+            self.update_colors()
+            self.changed()
+
+    def browse(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose output folder", self.output.text())
+        if folder:
+            self.output.setText(folder)
+
+    def start_export(self):
+        self.debounce.stop()
+        self.playing = False
+        self.play.setText("Play")
+        self.stop_sound()
+        self.persist()
+        settings = self.collect()
+        try:
+            paths = validate_batch(settings)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot export titles", str(exc))
+            return
+        existing = [path for path in paths if path.exists()]
+        if existing:
+            names = "\n".join(path.name for path in existing[:8])
+            if len(existing) > 8:
+                names += f"\n… and {len(existing) - 8} more"
+            if QMessageBox.question(self, "Replace existing videos?",
+                                    f"Replace {len(existing)} existing video(s)?\n\n{names}",
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        self.generate.setEnabled(False)
+        self.cancel.setEnabled(True)
+        self.progress.setValue(0)
+        self.worker = ExportWorker(settings)
+        self.worker.progress.connect(self.progress.setValue)
+        self.worker.current.connect(self.status.setText)
+        self.worker.result.connect(self.export_result)
+        self.worker.finished.connect(self.export_finished)
+        self.worker.start()
+
+    def cancel_export(self):
+        if self.worker:
+            self.worker.cancelled.set()
+            self.cancel.setEnabled(False)
+            self.status.setText("Cancelling export…")
+
+    def export_result(self, kind, message):
+        self.status.setText(message)
+        if kind == "error":
+            QMessageBox.critical(self, "Export failed", message)
+
+    def export_finished(self):
+        self.generate.setEnabled(True)
+        self.cancel.setEnabled(False)
+        self.worker.deleteLater()
+        self.worker = None
+
+    def closeEvent(self, event):
+        self.playing = False
+        self.stop_sound()
+        if self.worker is not None:
+            self.cancel_export()
+            self.status.setText("Cancelling export… Close again when the export has stopped.")
+            event.ignore()
+            return
+        self.debounce.stop()
+        self.persist()
+        event.accept()
+
+
+def apply_theme(app):
+    app.setStyle("Fusion")
+    app.setStyleSheet("""
+        QWidget { background-color: #202227; color: #e5e5e5; }
+        QPlainTextEdit, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+            background: #14161a; padding: 6px; border: 1px solid #44474e; border-radius: 4px;
+        }
+        QPushButton { background: #363941; padding: 7px 12px; border-radius: 4px; }
+        QPushButton:disabled { color: #777; background: #292b30; }
+        QProgressBar { border: 1px solid #44474e; text-align: center; }
+        QProgressBar::chunk { background: #7d704f; }
+        QToolTip { color: white; background: #363941; }
+    """)
 
 
 def main():
-    """Main function"""
-    # Check arguments
-    if len(sys.argv) != 2:
-        print("Usage: python generate_title_video.py \"Text\"")
-        print("\nExample:")
-        print('  python generate_title_video.py "Once upon a time ..."')
-        print("\nParameters:")
-        print("  Text: The text to display (in quotes)")
-        print("\nNote:")
-        print("  - Output filename is auto-generated from text")
-        print("  - Character delays are randomized between 40-200ms for natural typing effect")
-        sys.exit(1)
-    
-    text = sys.argv[1]
-    
-    # Auto-generate output filename from text
-    output_path = text_to_filename(text)
-    
-    # Check if file already exists
-    if os.path.exists(output_path):
-        response = input(f"File '{output_path}' already exists. Overwrite? (y/n): ")
-        if response.lower() != 'y':
-            print("Aborted.")
-            sys.exit(0)
-    
-    # Calculate approximate duration (using average delay of 120ms)
-    avg_delay_ms = 120
-    approx_duration = (len(text) * avg_delay_ms / 1000) + 3
-    
-    # Print info
-    print("╔══════════════════════════════════════════════════════════╗")
-    print("║          Title Video Generator                           ║")
-    print("╚══════════════════════════════════════════════════════════╝")
-    print(f"\nText: \"{text}\"")
-    print(f"Character delay: Random (40-200ms)")
-    print(f"Output: {output_path}")
-    print(f"\nApprox. duration: {approx_duration:.1f} seconds")
-    print("\nStarting rendering...")
-    
-    # Start Qt application
     app = QApplication(sys.argv)
-    
-    # Create widget (hidden as we're only rendering)
-    widget = TitleWidget(text, output_path)
-    widget.show()
-    
-    # Start event loop
+    apply_theme(app)
+    window = MainWindow()
+    window.show()
     sys.exit(app.exec())
 
 

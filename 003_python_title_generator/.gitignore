@@ -1,0 +1,5 @@
+# Keep the bundled keystroke effects in version control.
+!.gitignore
+!sounds/*.wav
+# Original generation files remain local; runtime only needs the ten WAVs.
+sounds/.sources/
